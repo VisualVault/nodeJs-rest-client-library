@@ -1,4 +1,4 @@
-// A fake VisualVault API and a fake .NET StudioApi in one process, for the round-trip tests.
+// A fake VisualVault API and a fake StudioApi in one process, for the round-trip tests.
 //
 // The Node script server and the real visualvault-api client talk to it over HTTP, so a test sees
 // the requests a script run really makes: the OAuth grants, the getjwt calls, the VV API calls, and
@@ -169,30 +169,78 @@ function tokenKind(token) {
     return token.split('-')[0];
 }
 
-// --- Fake StudioApi (.NET): the Completion endpoint (spec §8.2) ---
+// --- Fake StudioApi: the Microservices routes and any other StudioApi call ---
+//
+// Served at two hosts: /studio is the studioApiUrl that /configuration/studioapi reports (the Lambda
+// StudioApi), /studio-net the .NET StudioApi that STUDIOAPI_MICROSERVICES_URL names. Each recorded
+// call carries `base`, so a test sees which host a call reached.
 
-app.post('/studio/api/v1/Microservices/runs/:runToken/completion', function (req, res) {
-    var token = bearer(req);
+// The Microservice name that the fake run route answers with 404, as StudioApi does for an unknown name.
+var MISSING_MICROSERVICE = 'MissingMicroservice';
+
+function studioApi(base) {
+    var studio = express.Router();
+
     // FAKE_ACCEPT_ANY_BEARER=1 when a real VVCore issued the JWT (tier 2): the fake cannot verify it.
-    var acceptAny = process.env.FAKE_ACCEPT_ANY_BEARER === '1' && Boolean(token);
-    var owner = acceptAny ? { external: true } : ownerOf(token);
+    function ownerOfStudioBearer(token) {
+        return process.env.FAKE_ACCEPT_ANY_BEARER === '1' && Boolean(token) ? { external: true } : ownerOf(token);
+    }
 
-    record(req, 'studioapi-completion', {
-        runToken: req.params.runToken,
-        tokenKind: tokenKind(token),
-        owner: owner
+    studio.post('/api/v1/Microservices/runs/:runToken/completion', function (req, res) {
+        var token = bearer(req);
+        var owner = ownerOfStudioBearer(token);
+
+        record(req, 'studioapi-completion', {
+            base: base,
+            runToken: req.params.runToken,
+            tokenKind: tokenKind(token),
+            owner: owner
+        });
+
+        if (!owner) {
+            return res.status(401).json({ meta: { status: 401 } });
+        }
+
+        if (req.query.action !== 'complete') {
+            return res.status(400).json({ meta: { status: 400, errors: [{ code: 'invalid-action' }] } });
+        }
+
+        res.json({ meta: { status: 200 }, data: { runToken: req.params.runToken } });
     });
 
-    if (!owner) {
-        return res.status(401).json({ meta: { status: 401 } });
-    }
+    studio.post('/api/v1/Microservices/run', function (req, res) {
+        var token = bearer(req);
+        var owner = ownerOfStudioBearer(token);
 
-    if (req.query.action !== 'complete') {
-        return res.status(400).json({ meta: { status: 400, errors: [{ code: 'invalid-action' }] } });
-    }
+        record(req, 'studioapi-run', {
+            base: base,
+            name: req.query.name,
+            usId: req.query.usId,
+            body: req.body,
+            tokenKind: tokenKind(token)
+        });
 
-    res.json({ meta: { status: 200 }, data: { runToken: req.params.runToken } });
-});
+        if (!owner) {
+            return res.status(401).json({ meta: { status: 401 } });
+        }
+
+        if (req.query.name === MISSING_MICROSERVICE) {
+            return res.status(404).json({ meta: { status: 404, errors: [{ code: 'microservice-not-found' }] } });
+        }
+
+        res.json({ meta: { status: 200 }, data: [{ name: 'ranMicroservice', value: req.query.name }] });
+    });
+
+    studio.all('*', function (req, res) {
+        record(req, 'studioapi-other', { base: base });
+        res.json({ meta: { status: 200 }, data: null });
+    });
+
+    return studio;
+}
+
+app.use('/studio', studioApi('/studio'));
+app.use('/studio-net', studioApi('/studio-net'));
 
 // --- VV API ---
 

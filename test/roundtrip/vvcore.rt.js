@@ -139,7 +139,8 @@ describe.skipIf(!enabled)('local VVCore', () => {
         fs.symlinkSync(path.join(h.repoRoot, 'node_modules'), path.join(baselineDir, 'node_modules'));
         baselineAppJs = path.join(baselineDir, 'lib', 'VVRestApi', 'VVRestApiNodeJs', 'app.js');
 
-        direct = await h.startServer(appJs, DIRECT_PORT, h.makeTempDir('rt-vvcore-log-'), markerDir);
+        direct = await h.startServer(appJs, DIRECT_PORT, h.makeTempDir('rt-vvcore-log-'), markerDir,
+            fakeStudio ? { STUDIOAPI_MICROSERVICES_URL: 'http://localhost:' + FAKE_PORT + '/studio-net' } : {});
         outputs.push(direct);
 
         if (fakeStudio) {
@@ -235,21 +236,20 @@ describe.skipIf(!enabled)('local VVCore', () => {
         expect(res.body[0].value.find((step) => step.step === 'getUser').status).toBe(200);
     });
 
-    it('T2c: completionTarget=studioapi is acknowledged and the Completion uses a VVCore JWT', async () => {
+    it('T2c: postCompletion is redirected to StudioApi with a VVCore JWT', async () => {
         const s = script('v2-scheduled', { GET_CREDENTIALS: h.getCredentialsExport(scriptCreds) });
         const token = 'rt-vvcore-' + Date.now();
-        const res = await h.postScheduledMultipart(directUrl, 'rtVvcoreTarget', { script: s.text, baseUrl: vvcoreUrl, token: token, completionTarget: 'studioapi' });
+        const res = await h.postScheduledMultipart(directUrl, 'rtVvcoreRedirect', { script: s.text, baseUrl: vvcoreUrl, token: token });
 
-        expect(res.headers['vv-completion-target']).toBe('studioapi');
         expect(res.headers['vv-identity-source']).toBe('script-credentials');
 
         if (fakeStudio) {
             const [completion] = await h.fakeClient('http://localhost:' + FAKE_PORT).waitFor((c) => c.kind === 'studioapi-completion' && c.runToken === token, 20000);
 
-            expect(completion.tokenKind).toBe('vvcore-jwt');
+            expect(completion).toMatchObject({ base: '/studio-net', tokenKind: 'vvcore-jwt' });
         } else {
-            // Without the fake, the Completion goes to whatever studioApiUrl VVCore's configuration
-            // names (finding F1). The script logs the outcome either way.
+            // Without the fake, the direct server has no STUDIOAPI_MICROSERVICES_URL, so the Completion
+            // goes to the studioApiUrl that VVCore's configuration names. The script logs the outcome.
             await waitForOutput(direct, token, 20000);
             console.log('T2c Completion without the fake StudioApi:\n' + direct.output().split('\n').filter((l) => l.indexOf(token) > -1 || l.indexOf('completion failed') > -1).join('\n'));
         }
@@ -284,11 +284,6 @@ describe.skipIf(!enabled)('local VVCore', () => {
             const s = script('v2-scheduled', { RUN_SECONDS: seconds });
             const token = 'rt-vvcore-runas-' + Date.now();
             const fields = { script: s.text, baseUrl: vvcoreUrl, token: token, runContext: runContext };
-
-            if (fakeStudio) {
-                fields.completionTarget = 'studioapi';
-            }
-
             const res = await h.postScheduledMultipart(directUrl, 'rtVvcoreRunAsSched', fields);
 
             expect(res.headers['vv-identity-source']).toBe('run-as-user');

@@ -10,7 +10,7 @@
       "comment": "This dependency has been removed from the dependencies. It may be required to support a specific customer feature."
     },
     {
-      "visualvault-api": "2.2.0-beta.1",
+      "visualvault-api": "2.2.0-beta.3",
       "comment": "Exact pin. 2.2.0 is not on npm latest yet; ticket P-6 repins to 2.2.0, regenerates the lockfile, and drops this entry."
     }
   ],
@@ -65,7 +65,7 @@
     "sweetalert2": "^11.17.2",
     "talisman": "^1.1.3",
     "text-encoder": "^0.0.4",
-    "visualvault-api": "2.2.0-beta.1",
+    "visualvault-api": "2.2.0-beta.3",
     "winston": "^2.4.2",
     "winston-cloudwatch": "^1.13.1",
     "winston-cloudwatch-transport": "^1.0.8"

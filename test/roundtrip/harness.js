@@ -74,14 +74,15 @@ function startFakeVv(port) {
  * @param {number} port
  * @param {string} logDir
  * @param {string} markerDir - Where test scripts write a file when main() runs.
+ * @param {object} [env] - More environment variables for the server, such as STUDIOAPI_MICROSERVICES_URL.
  */
-function startServer(appJs, port, logDir, markerDir) {
+function startServer(appJs, port, logDir, markerDir, env) {
     // The routes write each posted script to files/ next to app.js and fail the run when it is missing.
     fs.mkdirSync(path.join(path.dirname(appJs), 'files'), { recursive: true });
 
     return startProcess('Node script server', appJs, {
         cwd: logDir,
-        env: { PORT: String(port), RT_MARKER_DIR: markerDir },
+        env: Object.assign({ PORT: String(port), RT_MARKER_DIR: markerDir }, env),
         readyText: 'Express server listening on port'
     });
 }
@@ -145,7 +146,7 @@ async function readResponse(response) {
  * POST /scheduledscripts as multipart form data, the way VVCore's OutsideProcessNodeServer sends it.
  * @param {string} nodeUrl
  * @param {string} id - The script id (VVCore sends the OpID without dashes; the Worker the Run id).
- * @param {object} fields - script, baseUrl, token, and optionally completionTarget and runContext.
+ * @param {object} fields - script, baseUrl, token, and optionally runContext.
  */
 async function postScheduledMultipart(nodeUrl, id, fields) {
     var form = new FormData();

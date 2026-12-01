@@ -18,7 +18,8 @@ Authorize.prototype.getVaultApi = function (clientId, clientSecret, userId, pass
         databaseAlias: databaseAlias
     });
 
-    return Promise.resolve({ setCompletionTarget: function () { } });
+    // The managers the routes change before they call main(), on a client whose database has no StudioApi.
+    return Promise.resolve({ scripts: {}, scheduledProcess: {}, studioApi: null });
 };
 
 function FormFieldCollection(fields) {

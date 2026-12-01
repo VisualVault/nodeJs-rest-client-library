@@ -31,12 +31,19 @@ const placeholders = {
 const servers = {};
 let fake;
 
-// The calls a script makes, without what differs by design: token values, timing, and the session
-// setup the 2.x client adds at login (configuration and getjwt calls).
+// The calls a script makes, without what differs by design: token values, timing, the session
+// setup the 2.x client adds at login (configuration and getjwt calls), and where a Completion goes
+// (VVCore on the baseline, StudioApi on the branch, where postCompletion ignores its action argument).
 function scriptCalls(calls) {
     return calls
         .filter((c) => c.kind === 'vv-api' || c.kind === 'vvcore-completion' || c.kind === 'studioapi-completion' || c.kind === 'vv-api-unauthorized')
-        .map((c) => ({ kind: c.kind, method: c.method, path: c.path.toLowerCase(), query: c.query, body: c.body }));
+        .map((c) => {
+            if (c.kind === 'vvcore-completion' || c.kind === 'studioapi-completion') {
+                return { kind: 'completion', runToken: c.id || c.runToken, result: c.query.result, message: c.query.message };
+            }
+
+            return { kind: c.kind, method: c.method, path: c.path.toLowerCase(), query: c.query, body: c.body };
+        });
 }
 
 async function runOn(serverName, send, settleMs) {

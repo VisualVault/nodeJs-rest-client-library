@@ -16,18 +16,20 @@ function callRoute(route, request) {
     return Object.assign(JSON.parse(result.slice('RESULT:'.length)), { log: run.stdout + run.stderr });
 }
 
-describe('the scheduledscripts route', () => {
-    it('acknowledges the studioapi completion target', () => {
-        const called = callRoute('scheduledscripts', {
+describe.each(['scheduledscripts', 'scripts'])('the %s route', (route) => {
+    it('sets no completion-target header for a request that names a completionTarget', () => {
+        const called = callRoute(route, {
+            query: { id: 'run-fields-object-' + route },
             body: { script: 'exports.main = function () {};', baseUrl: 'https://example.com/', token: 'run-1', completionTarget: 'studioapi' }
         });
 
-        expect(called.headers['vv-completion-target']).toBe('studioapi');
+        expect(called.headers).toEqual({});
         expect(called.error).toBe(null);
     });
 
-    it('acknowledges the target in a Key/Value array body', () => {
-        const called = callRoute('scheduledscripts', {
+    it('sets no completion-target header for a Key/Value array body that names a completionTarget', () => {
+        const called = callRoute(route, {
+            query: { id: 'run-fields-array-' + route },
             body: [
                 { Key: 'script', Value: 'exports.main = function () {};' },
                 { Key: 'baseUrl', Value: 'https://example.com/' },
@@ -36,27 +38,12 @@ describe('the scheduledscripts route', () => {
             ]
         });
 
-        expect(called.headers['vv-completion-target']).toBe('studioapi');
+        expect(called.headers).toEqual({});
         expect(called.error).toBe(null);
     });
+});
 
-    it('sets no header for a request that names no target', () => {
-        const called = callRoute('scheduledscripts', {
-            body: { script: 'exports.main = function () {};', baseUrl: 'https://example.com/', token: 'run-1' }
-        });
-
-        expect(called.headers).toEqual({});
-    });
-
-    it('ignores and logs a target it does not know', () => {
-        const called = callRoute('scheduledscripts', {
-            body: { script: 'exports.main = function () {};', baseUrl: 'https://example.com/', token: 'run-1', completionTarget: 'not-a-known-target' }
-        });
-
-        expect(called.headers).toEqual({});
-        expect(called.log).toContain('not-a-known-target');
-    });
-
+describe('the scheduledscripts route', () => {
     it('keeps an unreadable runContext out of the log', () => {
         const called = callRoute('scheduledscripts', {
             body: {
@@ -69,42 +56,5 @@ describe('the scheduledscripts route', () => {
 
         expect(called.log).not.toContain('not-in-the-log');
         expect(called.error).toBe(null);
-    });
-
-    it('acknowledges the target before it answers a body it cannot read', () => {
-        const called = callRoute('scheduledscripts', { body: { completionTarget: 'studioapi' } });
-
-        expect(called.headers['vv-completion-target']).toBe('studioapi');
-        expect(called.error).toBe(null);
-    });
-});
-
-describe('the scripts route', () => {
-    it('acknowledges the studioapi completion target', () => {
-        const called = callRoute('scripts', {
-            body: { script: 'exports.main = function () {};', baseUrl: 'https://example.com/', completionTarget: 'studioapi' }
-        });
-
-        expect(called.headers['vv-completion-target']).toBe('studioapi');
-    });
-
-    it('acknowledges the target in a Key/Value array body', () => {
-        const called = callRoute('scripts', {
-            body: [
-                { Key: 'script', Value: 'exports.main = function () {};' },
-                { Key: 'baseUrl', Value: 'https://example.com/' },
-                { Key: 'completionTarget', Value: 'studioapi' }
-            ]
-        });
-
-        expect(called.headers['vv-completion-target']).toBe('studioapi');
-    });
-
-    it('sets no header for a request that names no target', () => {
-        const called = callRoute('scripts', {
-            body: { script: 'exports.main = function () {};', baseUrl: 'https://example.com/' }
-        });
-
-        expect(called.headers).toEqual({});
     });
 });

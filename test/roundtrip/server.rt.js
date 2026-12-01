@@ -11,8 +11,12 @@ const h = require('./harness');
 
 const FAKE_PORT = 3901;
 const SERVER_PORT = 3900;
+const UNSET_SERVER_PORT = 3902;
 const fakeUrl = 'http://localhost:' + FAKE_PORT;
 const nodeUrl = 'http://localhost:' + SERVER_PORT;
+// The fake's .NET StudioApi host. The fake's /configuration/studioapi reports its /studio host (the Lambda StudioApi) as studioApiUrl.
+const studioNetUrl = fakeUrl + '/studio-net';
+const MISSING_URL_WARNING = 'STUDIOAPI_MICROSERVICES_URL is not set';
 const appJs = path.join(h.repoRoot, 'lib', 'VVRestApi', 'VVRestApiNodeJs', 'app.js');
 
 const scriptCreds = {
@@ -67,7 +71,7 @@ beforeAll(async () => {
     logDir = h.makeTempDir('rt-log-');
     markerDir = h.makeTempDir('rt-marker-');
     fake = await h.startFakeVv(FAKE_PORT);
-    server = await h.startServer(appJs, SERVER_PORT, logDir, markerDir);
+    server = await h.startServer(appJs, SERVER_PORT, logDir, markerDir, { STUDIOAPI_MICROSERVICES_URL: studioNetUrl });
 });
 
 afterAll(async () => {
@@ -80,19 +84,18 @@ beforeEach(async () => {
 });
 
 describe('legacy parity', () => {
-    it('runs a legacy scheduled script and sends its Completion to VVCore', async () => {
+    it('runs a legacy scheduled script and redirects its postCompletion to the .NET StudioApi', async () => {
         const s = script('legacy-scheduled');
         const res = await h.postScheduledMultipart(nodeUrl, 'rtLegacySched', { script: s.text, baseUrl: fakeUrl, token: 'legacy-token-1' });
 
         expect(res.body).toEqual({ message: 'legacy scheduled script started' });
-        expect(res.headers['vv-completion-target']).toBeUndefined();
         expect(res.headers['vv-identity-source']).toBe('script-credentials');
 
-        const completions = await vv.waitFor((c) => c.kind === 'vvcore-completion');
+        const [completion] = await vv.waitFor((c) => c.kind === 'studioapi-completion');
 
-        expect(completions[0].id).toBe('legacy-token-1');
-        expect(completions[0].query).toMatchObject({ action: 'complete', result: 'true', message: 'legacy scheduled done' });
-        expect((await vv.calls()).some((c) => c.kind === 'studioapi-completion')).toBe(false);
+        expect(completion).toMatchObject({ base: '/studio-net', runToken: 'legacy-token-1', tokenKind: 'jwt' });
+        expect(completion.query).toEqual({ action: 'complete', result: 'true', message: 'legacy scheduled done' });
+        expect((await vv.calls()).some((c) => c.kind === 'vvcore-completion')).toBe(false);
         expect(passwordLogins(await vv.calls())).toEqual(['script-user']);
     });
 
@@ -122,12 +125,12 @@ describe('legacy parity', () => {
 });
 
 describe('scripts that load server modules', () => {
-    it('runs a legacy script that requires ../VVRestApi and completes to VVCore', async () => {
+    it('runs a legacy script that requires ../VVRestApi and completes to StudioApi', async () => {
         const s = script('legacy-embedded-require');
         const res = await h.postScheduledMultipart(nodeUrl, 'rtEmbeddedRequire', { script: s.text, baseUrl: fakeUrl, token: 'embedded-token' });
 
         expect(res.body).toEqual({ message: 'embedded require loaded', authorize: 'function', vvClient: 'function', formFieldCollection: 'function' });
-        await vv.waitFor((c) => c.kind === 'vvcore-completion' && c.id === 'embedded-token');
+        await vv.waitFor((c) => c.kind === 'studioapi-completion' && c.runToken === 'embedded-token');
     });
 
     it.each([
@@ -143,74 +146,128 @@ describe('scripts that load server modules', () => {
     });
 });
 
-describe('completion routing', () => {
-    it('acknowledges completionTarget=studioapi and sends the Completion to StudioApi with a fresh JWT', async () => {
-        const s = script('legacy-scheduled');
-        const res = await h.postScheduledMultipart(nodeUrl, 'rtTargetStudio', {
-            script: s.text, baseUrl: fakeUrl, token: 'run-token-1', completionTarget: 'studioapi'
-        });
+const callsToVvCoreScripts = (calls) => calls.filter((c) => c.kind === 'vv-api' && /\/scripts$/i.test(c.path));
 
-        expect(res.headers['vv-completion-target']).toBe('studioapi');
-
-        const [completion] = await vv.waitFor((c) => c.kind === 'studioapi-completion');
-
-        expect(completion.runToken).toBe('run-token-1');
-        expect(completion.tokenKind).toBe('jwt');
-        expect(completion.query).toMatchObject({ action: 'complete', result: 'true' });
-
-        const calls = await vv.calls();
-        const completionIndex = calls.indexOf(calls.find((c) => c.kind === 'studioapi-completion'));
-        const lastJwtBefore = calls.slice(0, completionIndex).map((c) => c.kind).lastIndexOf('getjwt');
-
-        // A getjwt call right before the Completion: the fresh JWT, not the one from login.
-        expect(calls.slice(lastJwtBefore + 1, completionIndex).every((c) => c.kind !== 'getjwt')).toBe(true);
-        expect(calls.filter((c) => c.kind === 'getjwt').length).toBeGreaterThanOrEqual(2);
-        expect(calls.some((c) => c.kind === 'vvcore-completion')).toBe(false);
-    });
-
-    it('ignores and logs an unknown target, and completes to VVCore', async () => {
-        const s = script('legacy-scheduled');
-        const res = await h.postScheduledMultipart(nodeUrl, 'rtTargetOther', {
-            script: s.text, baseUrl: fakeUrl, token: 'legacy-token-2', completionTarget: 'other'
-        });
-
-        expect(res.headers['vv-completion-target']).toBeUndefined();
-        await vv.waitFor((c) => c.kind === 'vvcore-completion' && c.id === 'legacy-token-2');
-        expect(server.output()).toContain('Ignoring unknown completionTarget "other"');
-    });
-
-    it('never falls back to VVCore when the target is studioapi and StudioApi is not available', async () => {
-        await vv.configure({ studioApiEnabled: false });
-
-        const s = script('legacy-scheduled');
-        const res = await h.postScheduledMultipart(nodeUrl, 'rtNoStudio', {
-            script: s.text, baseUrl: fakeUrl, token: 'run-token-2', completionTarget: 'studioapi'
-        });
-
-        expect(res.headers['vv-completion-target']).toBe('studioapi');
-        await sleep(3000);
-
-        const calls = await vv.calls();
-
-        expect(calls.some((c) => c.kind === 'vvcore-completion' || c.kind === 'studioapi-completion')).toBe(false);
-        expect(server.output()).toContain('legacy scheduled completion failed');
-    });
-
+describe('StudioApi redirects', () => {
     it.each([
         ['multipart', (fields) => h.postScheduledMultipart(nodeUrl, 'rtBodyMultipart', fields)],
         ['Key/Value JSON', (fields) => h.postKeyValueJson(nodeUrl, 'scheduledscripts', 'rtBodyKeyValue', fields)],
         ['object JSON', (fields) => h.postObjectJson(nodeUrl, 'scheduledscripts', 'rtBodyObject', fields)]
-    ])('reads completionTarget and runContext from a %s body', async (label, post) => {
+    ])('redirect the postCompletion of a script that declares v2, with runContext read from a %s body', async (label, post) => {
         const s = script('v2-scheduled');
-        const res = await post({ script: s.text, baseUrl: fakeUrl, token: 'body-' + label, completionTarget: 'studioapi', runContext: runContext });
+        const res = await post({ script: s.text, baseUrl: fakeUrl, token: 'body-' + label, runContext: runContext });
 
-        expect(res.headers['vv-completion-target']).toBe('studioapi');
         expect(res.headers['vv-identity-source']).toBe('run-as-user');
 
         const [completion] = await vv.waitFor((c) => c.kind === 'studioapi-completion');
 
-        expect(completion.runToken).toBe('body-' + label);
+        expect(completion).toMatchObject({ base: '/studio-net', runToken: 'body-' + label });
         expect(passwordLogins(await vv.calls())).toEqual([RUN_AS_KEY]);
+        expect((await vv.calls()).some((c) => c.kind === 'vvcore-completion')).toBe(false);
+    });
+
+    it('redirect runWebService to the .NET StudioApi, and leave workflow calls on studioApiUrl', async () => {
+        const s = script('legacy-microservice-caller', { CALLED_NAME: 'CalledMicroservice' });
+        const res = await h.postKeyValueJson(nodeUrl, 'scripts', 'rtCaller', { script: s.text, baseUrl: fakeUrl });
+
+        expect(res.body).toEqual([{
+            name: 'steps',
+            value: [
+                { step: 'runWebService', response: { meta: { status: 200 }, data: [{ name: 'ranMicroservice', value: 'CalledMicroservice' }] } },
+                { step: 'workflow' }
+            ]
+        }]);
+
+        const calls = await vv.calls();
+        const [run] = calls.filter((c) => c.kind === 'studioapi-run');
+
+        expect(run).toMatchObject({ base: '/studio-net', name: 'CalledMicroservice', usId: 'user-7', body: { calledBy: 'legacy-microservice-caller' } });
+        expect(calls.filter((c) => c.kind === 'studioapi-other').map((c) => c.base)).toEqual(['/studio']);
+        expect(callsToVvCoreScripts(calls)).toEqual([]);
+    });
+
+    it('redirect runWebService of a script that declares v2, and send direct microservices calls to the .NET StudioApi', async () => {
+        const s = script('v2-microservice-caller', withCredentials());
+        const res = await h.postKeyValueJson(nodeUrl, 'scripts', 'rtV2Caller', { script: s.text, baseUrl: fakeUrl });
+
+        expect(res.body).toEqual([{
+            name: 'steps',
+            value: [
+                { step: 'runWebService', shimmed: false, response: { meta: { status: 200 }, data: [{ name: 'ranMicroservice', value: 'CalledMicroservice' }] } },
+                { step: 'run', response: { meta: { status: 200 }, data: [{ name: 'ranMicroservice', value: 'DirectMicroservice' }] } },
+                { step: 'complete', response: { meta: { status: 200 }, data: { runToken: 'direct-complete-token' } } },
+                { step: 'permissions' }
+            ]
+        }]);
+
+        const calls = await vv.calls();
+
+        expect(calls.filter((c) => c.kind === 'studioapi-run' || c.kind === 'studioapi-completion').map((c) => c.base)).toEqual(['/studio-net', '/studio-net', '/studio-net']);
+        // Only studioApi.microservices moves to the .NET host; studioApi.permissions keeps studioApiUrl.
+        expect(calls.filter((c) => c.kind === 'studioapi-other').map((c) => c.base)).toEqual(['/studio']);
+        expect(callsToVvCoreScripts(calls)).toEqual([]);
+    });
+
+    it('give runWebService the StudioApi not-found answer and never call VVCore /Scripts', async () => {
+        const s = script('legacy-microservice-caller', { CALLED_NAME: 'MissingMicroservice' });
+        const res = await h.postKeyValueJson(nodeUrl, 'scripts', 'rtCallerMissing', { script: s.text, baseUrl: fakeUrl });
+
+        expect(res.body[0].value).toEqual([{ step: 'fail', error: expect.stringContaining('microservice-not-found') }]);
+        expect(callsToVvCoreScripts(await vv.calls())).toEqual([]);
+    });
+
+    it('reject runWebService and never call VVCore when the database has no StudioApi', async () => {
+        await vv.configure({ studioApiEnabled: false });
+
+        const s = script('legacy-microservice-caller', { CALLED_NAME: 'CalledMicroservice' });
+        const res = await h.postKeyValueJson(nodeUrl, 'scripts', 'rtCallerNoStudio', { script: s.text, baseUrl: fakeUrl });
+
+        expect(res.body[0].value).toEqual([{ step: 'fail', error: expect.stringContaining('StudioApi is not enabled') }]);
+
+        const calls = await vv.calls();
+
+        expect(callsToVvCoreScripts(calls)).toEqual([]);
+        expect(calls.some((c) => c.kind === 'studioapi-run')).toBe(false);
+    });
+
+    it('reject postCompletion and never call VVCore when the database has no StudioApi', async () => {
+        await vv.configure({ studioApiEnabled: false });
+
+        const s = script('legacy-scheduled');
+
+        const failure = /legacy scheduled completion failed: Error: .*StudioApi is not enabled/;
+        const outputBefore = server.output().length;
+
+        await h.postScheduledMultipart(nodeUrl, 'rtNoStudio', { script: s.text, baseUrl: fakeUrl, token: 'run-token-2' });
+        await expect.poll(() => server.output().slice(outputBefore), { timeout: 10000 }).toMatch(failure);
+
+        const calls = await vv.calls();
+
+        expect(calls.some((c) => c.kind === 'vvcore-completion' || c.kind === 'studioapi-completion')).toBe(false);
+    });
+});
+
+describe('STUDIOAPI_MICROSERVICES_URL', () => {
+    it('logs no warning at startup when it is set', () => {
+        expect(server.output()).not.toContain(MISSING_URL_WARNING);
+    });
+
+    it('logs a warning at startup when it is not set, and Completions go to studioApiUrl', async () => {
+        const unset = await h.startServer(appJs, UNSET_SERVER_PORT, h.makeTempDir('rt-log-unset-'), markerDir, { STUDIOAPI_MICROSERVICES_URL: '' });
+
+        try {
+            expect(unset.output()).toContain(MISSING_URL_WARNING);
+
+            const s = script('legacy-scheduled');
+
+            await h.postScheduledMultipart('http://localhost:' + UNSET_SERVER_PORT, 'rtUnsetUrl', { script: s.text, baseUrl: fakeUrl, token: 'unset-url-token' });
+
+            const [completion] = await vv.waitFor((c) => c.kind === 'studioapi-completion');
+
+            expect(completion).toMatchObject({ base: '/studio', runToken: 'unset-url-token' });
+        } finally {
+            await unset.stop();
+        }
     });
 });
 
@@ -262,7 +319,7 @@ describe('Run-as identity', () => {
 
         const s = script('v2-scheduled', { RUN_SECONDS: 12 });
         const res = await h.postScheduledMultipart(nodeUrl, 'rtLongRun', {
-            script: s.text, baseUrl: fakeUrl, token: 'long-run-token', completionTarget: 'studioapi', runContext: runContext
+            script: s.text, baseUrl: fakeUrl, token: 'long-run-token', runContext: runContext
         });
 
         expect(res.headers['vv-identity-source']).toBe('run-as-user');
@@ -273,7 +330,8 @@ describe('Run-as identity', () => {
         expect(completion.query.result).toBe('true');
         expect(completion.query.message).toMatch(/failures=0$/);
         expect(calls.some((c) => c.kind === 'vv-api-unauthorized')).toBe(false);
-        expect(calls.filter((c) => c.kind === 'oauth' && c.grant !== 'password').length).toBeGreaterThan(0);
+        // The client refreshes its session through users/getjwt: one call at login, one per refresh.
+        expect(calls.filter((c) => c.kind === 'getjwt').length).toBeGreaterThan(1);
     }, 60000);
 });
 
