@@ -37,6 +37,7 @@
     "file-type-es5": "^6.2.1",
     "form-data": "^4.0.2",
     "FormData": "^0.10.1",
+    "helmet": "^8.3.0",
     "https": "^1.0.0",
     "isomorphic-form-data": "^2.0.0",
     "js-yaml": "^2.1.3",

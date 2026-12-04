@@ -1,0 +1,8 @@
+# Allowlist: the build context holds package.json, package-lock.json, lib/ and scripts/server-scripts/ only.
+# Everything else stays out, including .scratch/ (local credentials) and node_modules/; lib/.../files/ holds scripts the server writes at run time.
+*
+!package.json
+!package-lock.json
+!lib/
+lib/VVRestApi/VVRestApiNodeJs/files/
+!scripts/server-scripts/
