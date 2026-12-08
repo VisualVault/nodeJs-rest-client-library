@@ -132,6 +132,13 @@ describe('a script that fails after it loads', () => {
         expect(server.child.exitCode).toBeNull();
         expect((await fetch('http://127.0.0.1:' + server.port + '/hc')).status).toBe(200);
     });
+
+    it('logs the cause of the error, which holds the reason fetch failed', async () => {
+        const server = await startServer();
+
+        postScript(server.port, 'fetch-failed-' + process.pid, 'fetch("http://127.0.0.1:1/");\nexports.main = function () { };');
+        await server.waitForOutput('Caused by: Error: bad port');
+    });
 });
 
 describe('startup', () => {
