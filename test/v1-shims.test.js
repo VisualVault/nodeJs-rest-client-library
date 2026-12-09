@@ -6,18 +6,23 @@ const require = createRequire(import.meta.url);
 
 const { VVClient } = require('visualvault-api');
 const { applyModuleShims, applyV1Shims } = require('../lib/VVRestApi/VVRestApiNodeJs/compat/v1Shims');
+const { applyStudioApiRedirects } = require('../lib/VVRestApi/VVRestApiNodeJs/compat/studioApiRedirects');
 
 // Port 1 is never listening, so every request rejects at once without DNS or egress.
 const unreachable = 'http://127.0.0.1:1/';
 
+const parsedOkBody = { meta: { status: 200, statusMsg: 'OK', errors: [] }, data: {} };
+const okBody = JSON.stringify(parsedOkBody);
+
 let recorder = null;
 let recorded = [];
+let responseBody = okBody;
 
 beforeAll(async () => {
     recorder = createServer((req, res) => {
         recorded.push({ method: req.method, url: req.url });
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ meta: { status: 200, statusMsg: 'OK', errors: [] }, data: {} }));
+        res.end(responseBody);
     });
 
     await new Promise((resolve) => recorder.listen(0, '127.0.0.1', resolve));
@@ -25,8 +30,8 @@ beforeAll(async () => {
 
 afterAll(() => new Promise((resolve) => recorder.close(resolve)));
 
-function shimmedClientFor(baseUrl, apiUrl, script) {
-    const client = new VVClient({
+function newClient(baseUrl, apiUrl) {
+    return new VVClient({
         tokenType: 'jwt',
         baseUrl: baseUrl,
         apiUrl: apiUrl,
@@ -35,16 +40,21 @@ function shimmedClientFor(baseUrl, apiUrl, script) {
         accessToken: 't',
         expirationDate: new Date(Date.now() + 3600000)
     });
+}
+
+function shimmedClientFor(baseUrl, apiUrl, script) {
+    const client = newClient(baseUrl, apiUrl);
 
     applyV1Shims(client, script);
 
     return client;
 }
 
-function recordingClient() {
+function recordingClient({ body = okBody, script } = {}) {
     recorded = [];
+    responseBody = body;
 
-    return shimmedClientFor('http://127.0.0.1:' + recorder.address().port + '/', 'api/v1/c/d');
+    return shimmedClientFor('http://127.0.0.1:' + recorder.address().port + '/', 'api/v1/c/d', script);
 }
 
 function shimmedClient() {
@@ -197,6 +207,102 @@ describe('the v1 promise shim', () => {
     });
 });
 
+describe('the v1 result shim', () => {
+    it('resolves a call that sent a body with the parsed response', async () => {
+        const client = recordingClient();
+
+        const result = await client.library.postFolderByPath({}, { description: 'd' }, '/Reports');
+
+        expect(result).toEqual(parsedOkBody);
+    });
+    it('resolves a call that sent no body with the response text', async () => {
+        const client = recordingClient();
+
+        const result = await client.library.putFolder({}, null, 'folder-1');
+
+        expect(result).toBe(okBody);
+    });
+    it('resolves a method that builds its own body with the parsed response', async () => {
+        const client = recordingClient();
+
+        const result = await client.forms.setFieldImage('form-1', 'field-1', 'image-1');
+
+        expect(result).toEqual(parsedOkBody);
+    });
+    it('keeps a response that is not JSON as text', async () => {
+        const client = recordingClient({ body: 'Folder created' });
+
+        const result = await client.library.putFolder({}, { description: 'd' }, 'folder-1');
+
+        expect(result).toBe('Folder created');
+    });
+    it('parses a sub-API result under its 2.x path and its 1.2.0 alias', async () => {
+        const client = shimmedClient();
+        client.docApi = { isEnabled: true, documents: { search: async () => '{"data":[]}' } };
+
+        applyV1Shims(client);
+
+        expect(await client.docApi.documents.search([], ['folder-1'])).toEqual({ data: [] });
+        expect(await client.docApi.search([], ['folder-1'])).toEqual({ data: [] });
+    });
+    function redirectedClient() {
+        const client = newClient(unreachable, 'api/v1/');
+        client.studioApi = { isEnabled: true, microservices: { run: async () => '{"data":"done"}' } };
+
+        applyStudioApiRedirects(client);
+        applyV1Shims(client);
+
+        return client;
+    }
+
+    it('parses the result of a web service run through the scripts manager', async () => {
+        const client = redirectedClient();
+
+        expect(await client.scripts.runWebService('ws', [{ name: 'a', value: 1 }])).toEqual({ data: 'done' });
+    });
+    it('leaves the result of a web service run through the StudioApi microservices manager as text', async () => {
+        const client = redirectedClient();
+
+        expect(await client.studioApi.microservices.run('ws', [{ name: 'a', value: 1 }])).toBe('{"data":"done"}');
+    });
+    it.each([
+        ['a GET', (client) => client.library.getFolders({})],
+        ['a POST that sends no body', (client) => client.forms.relateForm('form-1', 'form-2')],
+        ['a file upload', (client) => client.files.postFile({ documentId: 'doc-1', fileName: 'a.txt' }, Buffer.from('a'))]
+    ])('leaves the result of %s as text', async (_kind, call) => {
+        const client = recordingClient();
+
+        expect(await call(client)).toBe(okBody);
+    });
+    it('hands the parsed result to a Q chain', async () => {
+        const client = recordingClient();
+
+        let finished = false;
+        const result = await client.documents.postDoc({ name: 'a.txt' }).fin(function () {
+            finished = true;
+        });
+
+        expect({ result, finished }).toEqual({
+            result: parsedOkBody,
+            finished: true
+        });
+    });
+    it('rejects a failed call that sent a body with the original error', async () => {
+        const client = shimmedClient();
+        const failure = new Error('Model not found');
+        client.objectsApi = { isEnabled: true, objects: { createObject: () => Promise.reject(failure) } };
+
+        applyV1Shims(client);
+
+        let caught = null;
+        await client.objectsApi.createObject('model-1', { name: 'a' }).fail(function (error) {
+            caught = error;
+        });
+
+        expect(caught).toBe(failure);
+    });
+});
+
 describe('the clientCompatibility declaration', () => {
     function clientFor(script) {
         return shimmedClientFor(unreachable, 'api/v1/', script);
@@ -212,6 +318,14 @@ describe('the clientCompatibility declaration', () => {
         expect(pending.fail).toBeUndefined();
         // The request to the unreachable port always rejects; the test only checks the promise type.
         await pending.catch(() => {});
+    });
+
+    it('leaves the response text of a call that sent a body for a script that declares v2', async () => {
+        const client = recordingClient({ script: { clientCompatibility: 'v2' } });
+
+        const result = await client.documents.postDoc({ name: 'a.txt' });
+
+        expect(result).toBe(okBody);
     });
 
     it('shims the client for a script that declares v1', () => {
