@@ -43,6 +43,9 @@ var handlers = {
 var recorded = { headers: {}, responses: [], error: null, logins: stubClient.logins };
 
 var res = {
+    get headersSent() {
+        return recorded.responses.length > 0;
+    },
     setHeader: function (name, value) {
         if (recorded.responses.length > 0) {
             throw new Error('ERR_HTTP_HEADERS_SENT: cannot set ' + name + ' after the response was sent');

@@ -80,7 +80,7 @@ describe('the scripts route', () => {
         expect(called.responses).toEqual([{ status: 200, body: { code: 400, error: 'identity-missing' } }]);
         expect(called.logins).toEqual([]);
         expect(called.mainRan).toBe(false);
-        expect(called.headers['vv-identity-source']).toBe(undefined);
+        expect(called.headers['vv-identity-source']).toBe('unresolved');
     });
 });
 
@@ -146,7 +146,7 @@ describe('the scheduledscripts route', () => {
         expect(called.responses).toEqual([{ status: 200, body: { code: 400, error: 'identity-missing' } }]);
         expect(called.logins).toEqual([]);
         expect(called.mainRan).toBe(false);
-        expect(called.headers['vv-identity-source']).toBe(undefined);
+        expect(called.headers['vv-identity-source']).toBe('unresolved');
     });
 });
 

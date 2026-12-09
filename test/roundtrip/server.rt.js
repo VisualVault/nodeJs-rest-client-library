@@ -307,7 +307,8 @@ describe('Run-as identity', () => {
         const res = await h.postKeyValueJson(nodeUrl, route, 'rtNoIdentity' + route, { script: s.text, baseUrl: fakeUrl, token: 't' });
 
         expect(res.body).toMatchObject({ code: 400, error: 'identity-missing' });
-        expect(res.headers['vv-identity-source']).toBeUndefined();
+        expect(res.headers['vv-identity-source']).toBe('unresolved');
+        expect(res.headers['vv-run-error']).toBe('identity-missing');
         expect(s.ran()).toBe(false);
         expect((await vv.calls()).some((c) => c.kind === 'oauth')).toBe(false);
     });

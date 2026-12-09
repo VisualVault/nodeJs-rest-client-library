@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
@@ -27,7 +28,64 @@ function clientWith(answers) {
     };
 }
 
+// Answers every request with an empty envelope and records the method, URL and body it received.
+async function startStudioApi() {
+    const requests = [];
+    const server = createServer((req, res) => {
+        let body = '';
+
+        req.on('data', (chunk) => { body += chunk; });
+        req.on('end', () => {
+            requests.push({ method: req.method, url: req.url, body });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end('{"meta":{"status":200},"data":null}');
+        });
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+    return { requests, url: 'http://127.0.0.1:' + server.address().port, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+// A client whose studioApi is the package's real one, pointed at studioApiUrl. Its VVCore scripts and
+// scheduledProcess managers reject, so a call that falls through to VVCore fails the test.
+async function packageClientAt(studioApiUrl) {
+    const client = {
+        configuration: {
+            getStudioApiConfig: async () => JSON.stringify({ data: { isEnabled: true, studioApiUrl } })
+        },
+        scripts: { runWebService: () => Promise.reject(new Error('VVCore runWebService called')) },
+        scheduledProcess: { postCompletion: () => Promise.reject(new Error('VVCore postCompletion called')) }
+    };
+    const session = () => ({ tokenType: 'jwt', accessToken: 'token', expirationDate: new Date(Date.now() + 3600000) });
+    const jwtSession = { ...session(), createCopy: session };
+
+    await require('visualvault-api').VVClient.prototype.createStudioApi.call(client, jwtSession);
+
+    return client;
+}
+
 describe('the StudioApi redirects', () => {
+    it('send the postCompletion message to StudioApi in a JSON body, with only action and result in the URL', async () => {
+        const studioApi = await startStudioApi();
+
+        try {
+            const client = await packageClientAt(studioApi.url);
+            const messageLongerThanARequestLine = 'Error: '.padEnd(20000, 'x');
+
+            applyStudioApiRedirects(client);
+            await client.scheduledProcess.postCompletion('run-1', 'complete', false, messageLongerThanARequestLine);
+
+            const [request] = studioApi.requests;
+            const url = new URL(request.url, studioApi.url);
+
+            expect(Object.fromEntries(url.searchParams)).toEqual({ action: 'complete', result: 'false' });
+            expect(JSON.parse(request.body)).toEqual({ message: messageLongerThanARequestLine });
+        } finally {
+            await studioApi.close();
+        }
+    });
+
     it('send postCompletion to StudioApi complete without the action', async () => {
         const client = clientWith({});
 

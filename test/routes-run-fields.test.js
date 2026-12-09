@@ -23,7 +23,7 @@ describe.each(['scheduledscripts', 'scripts'])('the %s route', (route) => {
             body: { script: 'exports.main = function () {};', baseUrl: 'https://example.com/', token: 'run-1', completionTarget: 'studioapi' }
         });
 
-        expect(called.headers).toEqual({});
+        expect(called.headers).toEqual({ 'vv-identity-source': 'unresolved', 'vv-run-error': 'identity-missing' });
         expect(called.error).toBe(null);
     });
 
@@ -38,7 +38,7 @@ describe.each(['scheduledscripts', 'scripts'])('the %s route', (route) => {
             ]
         });
 
-        expect(called.headers).toEqual({});
+        expect(called.headers).toEqual({ 'vv-identity-source': 'unresolved', 'vv-run-error': 'identity-missing' });
         expect(called.error).toBe(null);
     });
 });

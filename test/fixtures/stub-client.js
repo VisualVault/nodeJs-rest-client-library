@@ -4,6 +4,10 @@
 // asserts on.
 var logins = [];
 
+// A client secret the stub refuses. The rejection message contains "Authorization", which the scripts
+// route reads as a refused login.
+var REFUSED_SECRET = 'refused-secret';
+
 function Authorize() { }
 
 Authorize.prototype.getVaultApi = function (clientId, clientSecret, userId, password, audience, baseUrl, customerAlias, databaseAlias) {
@@ -17,6 +21,10 @@ Authorize.prototype.getVaultApi = function (clientId, clientSecret, userId, pass
         customerAlias: customerAlias,
         databaseAlias: databaseAlias
     });
+
+    if (clientSecret === REFUSED_SECRET) {
+        return Promise.reject(new Error('Authorization has been denied for this request.'));
+    }
 
     // The managers the routes change before they call main(), on a client whose database has no StudioApi.
     return Promise.resolve({ scripts: {}, scheduledProcess: {}, studioApi: null });
@@ -51,5 +59,6 @@ function installedInto(moduleCache, resolvedPath) {
     };
 }
 
+exports.REFUSED_SECRET = REFUSED_SECRET;
 exports.installedInto = installedInto;
 exports.logins = logins;
